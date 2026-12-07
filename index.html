@@ -1366,10 +1366,35 @@ let searchDebounce = null;
 
 const EXCLUDED_UIDS = ['QRAHUQzp2SVLzCnuNgChKJ8WiW12'];
 
+// =====================================================================
+// BOT DETECTION — filtre les crawlers avant d'écrire dans Firestore
+// =====================================================================
+// Pattern large couvrant les crawlers de moteurs de recherche, previews
+// réseaux sociaux, outils de monitoring/SEO, headless browsers et libs HTTP
+const BOT_UA_REGEX = /bot\b|crawl|spider|slurp|archive|wget|curl|python-requests|python-urllib|httpclient|okhttp|go-http-client|java\/|ruby|perl|scrapy|phantomjs|headlesschrome|selenium|puppeteer|playwright|lighthouse|chrome-lighthouse|gtmetrix|pingdom|uptimerobot|statuscake|ahrefs|semrush|mj12bot|dotbot|applebot|petalbot|seznambot|sogou|megaindex|rogerbot|aspiegelbot|dataforseo|serpstatbot|barkrowler|bytespider|amazonbot|claudebot|gptbot|chatgpt-user|anthropic-ai|perplexitybot|ccbot|facebookexternalhit|facebookcatalog|twitterbot|linkedinbot|whatsapp|telegrambot|slackbot|discordbot|skypeuripreview|embedly|redditbot|pinterestbot|snapchat|tiktokbot|vkshare|flipboard|w3c_validator|headless|lychee|xenu|screaming\sfrog|siteauditbot|prerender|phantomas|monitis|newrelic|datadog|site24x7|hexometer|google-inspectiontool|adsbot|mediapartners|duplex|chrome-privacy|feedfetcher|feedly|feedbin|inoreader/i;
+
+function detectBot() {
+  var ua = (navigator.userAgent || '').toLowerCase();
+  if (!ua) return { bot: true, reason: 'no_ua' };
+  if (BOT_UA_REGEX.test(ua)) return { bot: true, reason: 'ua_match' };
+  // Headless browser signature (Puppeteer/Playwright/Selenium par défaut)
+  if (navigator.webdriver === true) return { bot: true, reason: 'webdriver' };
+  // Pas de langues configurées = très suspect
+  if (!navigator.languages || navigator.languages.length === 0) return { bot: true, reason: 'no_languages' };
+  // Résolution 0x0 ou impossible = headless mal configuré
+  if (!window.screen || window.screen.width === 0 || window.screen.height === 0) return { bot: true, reason: 'no_screen' };
+  return { bot: false };
+}
+
+const BOT_INFO = detectBot();
+const IS_BOT = BOT_INFO.bot;
+
 function trackEvent(type, data = {}) {
   try {
     // Ne pas tracker si l'utilisateur est un admin
     if (localStorage.getItem('dmc_admin_notrack') === '1') return;
+    // Ne pas tracker les bots — ils polluent les stats
+    if (IS_BOT) return;
     db.collection('analytics').add({
       type,
       ...data,
@@ -1470,8 +1495,25 @@ window.addEventListener('beforeunload', function() {
   } catch(e) {}
 });
 
-// Track initial page load
-trackEvent('page_load', { entry: 'embed_view' });
+// Track initial page load — UNIQUEMENT après une interaction utilisateur réelle
+// (mouse, scroll, touch, clavier). Les bots qui chargent la page sans interagir
+// ne sont plus comptés comme des visites.
+(function() {
+  if (IS_BOT) return;
+  var tracked = false;
+  function markRealVisit() {
+    if (tracked) return;
+    tracked = true;
+    trackEvent('page_load', { entry: 'embed_view' });
+    // Nettoyage des listeners
+    ['mousemove', 'scroll', 'touchstart', 'click', 'keydown', 'wheel'].forEach(function(evt) {
+      window.removeEventListener(evt, markRealVisit, true);
+    });
+  }
+  ['mousemove', 'scroll', 'touchstart', 'click', 'keydown', 'wheel'].forEach(function(evt) {
+    window.addEventListener(evt, markRealVisit, { once: false, passive: true, capture: true });
+  });
+})();
 
 // =====================================================================
 // INIT
